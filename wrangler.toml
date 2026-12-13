@@ -3,9 +3,14 @@ main = "src/entry.py"
 compatibility_date = "2025-09-01"
 compatibility_flags = ["python_workers"]
 
-# Executa a cada 2 horas (00:00, 02:00, 04:00, 06:00...)
 [triggers]
 crons = ["0 */2 * * *"]
+
+[vars]
+TELEGRAM_BOT_TOKEN = "9165005636:AAFzrEhCHh_-sdsHBC017-RXrTFY5SsaVBk"
+TELEGRAM_GROUP_ID = "-1005739732501"
+FB_PAGE_ID = "61597738941205"
+FB_PAGE_TOKEN = "EAAPsu86YyYEBTAgbWbd8UJTeZB6P5frS9n2aeDwQoInwP3IqmUv7jEdFEYxAJJY8VMb5bQfAOSHoZB4S0OYVpVoVqmomyOwlYdWh209wJ1cAxKgLjRLSO9aAZB5znXnNffo942VHGZCZA2MJz5ldC3mv4q9iwB1X4rptnZBWpzO4kciEGsh4ne2vR29JjNgP77ZC3n8Y4u5HXyksaUEy7ksEz2XNYTQSKowSVgKA745nvGUiuYlUGApgASvZBtZC6ZBXczZAZCNFAqnNHuAYeBahfQ5d"
 
 [[d1_databases]]
 binding = "DB"
