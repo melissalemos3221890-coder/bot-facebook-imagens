@@ -1,0 +1,213 @@
+from workers import WorkerEntrypoint, Response
+import json
+import random
+from pyodide.ffi import to_js
+from js import fetch, Object
+
+# Hashtags automáticas usadas nas postagens (edite livremente como preferir)
+HASHTAGS_BASE = [
+    "#inspiracao", "#motivacao", "#foco", "#sucesso", "#reflexao",
+    "#positividade", "#bomdia", "#frases", "#empreendedorismo", "#crescimento",
+    "#mentalidade", "#sabedoria", "#determinacao", "#evolucao", "#fe"
+]
+
+def gerar_hashtags(qtd=5):
+    escolhidas = random.sample(HASHTAGS_BASE, min(qtd, len(HASHTAGS_BASE)))
+    return " ".join(escolhidas)
+
+async def js_fetch(url, method="GET", headers=None, body=None):
+    opts = {"method": method}
+    if headers:
+        opts["headers"] = headers
+    if body is not None:
+        opts["body"] = body
+    js_opts = to_js(opts, dict_converter=Object.fromEntries)
+    resp = await fetch(url, js_opts)
+    text = await resp.text()
+    try:
+        return resp.status, json.loads(text)
+    except Exception:
+        return resp.status, {"raw": text}
+
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        url = request.url
+        if "/sync" in url:
+            await self.sincronizar_telegram()
+            return Response("Sincronizado com sucesso!")
+        if "/testar" in url:
+            resultado = await self.processar_ciclo(ignorar_pausa=True)
+            return Response(json.dumps(resultado, ensure_ascii=False), headers={"Content-Type": "application/json"})
+        return Response("Bot Facebook Imagens Online (Aguardando /start no Telegram ou rodando a cada 2h)")
+
+    async def scheduled(self, event, env, ctx):
+        await self.processar_ciclo(ignorar_pausa=False)
+
+    async def get_config(self, chave, padrao="1"):
+        row = await self.env.DB.prepare("SELECT valor FROM config_bot WHERE chave = ?").bind(chave).first()
+        return row.valor if row else padrao
+
+    async def set_config(self, chave, valor):
+        await self.env.DB.prepare(
+            "INSERT INTO config_bot (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor"
+        ).bind(chave, str(valor)).run()
+
+    async def enviar_msg_telegram(self, texto):
+        bot_token = self.env.TELEGRAM_BOT_TOKEN
+        chat_id = self.env.TELEGRAM_GROUP_ID
+        url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+        payload = json.dumps({"chat_id": chat_id, "text": texto})
+        await js_fetch(url, method="POST", headers={"Content-Type": "application/json"}, body=payload)
+
+    async def sincronizar_telegram(self):
+        bot_token = self.env.TELEGRAM_BOT_TOKEN
+        grupo_alvo = str(self.env.TELEGRAM_GROUP_ID)
+        last_id = int(await self.get_config("last_update_id", "0"))
+
+        url = f"https://api.telegram.org/bot{bot_token}/getUpdates?offset={last_id + 1}&limit=100"
+        status, data = await js_fetch(url)
+        if status != 200 or not data.get("ok"):
+            return
+
+        updates = data.get("result", [])
+        novo_last_id = last_id
+        adicionadas = 0
+
+        for upd in updates:
+            upd_id = upd.get("update_id", 0)
+            if upd_id > novo_last_id:
+                novo_last_id = upd_id
+
+            msg = upd.get("message") or upd.get("channel_post")
+            if not msg:
+                continue
+
+            chat_id = str(msg.get("chat", {}).get("id", ""))
+            if chat_id != grupo_alvo:
+                continue
+
+            # Remove @nome_do_bot caso o Telegram envie /start@seu_bot
+            texto_bruto = (msg.get("text") or "").strip().lower()
+            comando = texto_bruto.split("@")[0]
+
+            if comando == "/start" or comando == "/retomar":
+                await self.set_config("pausado", "0")
+                await self.set_config("last_update_id", novo_last_id)
+                res = await self.publicar_proxima_imagem()
+                if res.get("ok"):
+                    await self.enviar_msg_telegram(
+                        f"▶️ Bot INICIADO! Publicando 1 imagem a cada 2 horas em loop.\n\n{res.get('mensagem')}"
+                    )
+                else:
+                    await self.enviar_msg_telegram(
+                        "▶️ Bot ATIVADO (loop a cada 2 horas), mas a fila está vazia no momento. Envie imagens aqui no grupo!"
+                    )
+                continue
+
+            elif comando == "/pausar" or comando == "/stop":
+                await self.set_config("pausado", "1")
+                await self.enviar_msg_telegram("⏸️ Postagens automáticas no Facebook PAUSADAS. Envie /start para retomar.")
+                continue
+
+            elif comando == "/status":
+                total = await self.env.DB.prepare("SELECT COUNT(*) as c FROM fila_imagens").first()
+                restantes = await self.env.DB.prepare("SELECT COUNT(*) as c FROM fila_imagens WHERE postado_no_ciclo = 0").first()
+                pausado = await self.get_config("pausado", "1")
+                st_txt = "AGUARDANDO /start ⏸️" if pausado == "1" else "ATIVO (1 post a cada 2h) ▶️"
+                await self.enviar_msg_telegram(
+                    f"📊 Status do Bot Facebook:\n• Estado: {st_txt}\n• Total de imagens na fila: {total.c}\n• Restantes neste ciclo: {restantes.c}"
+                )
+                continue
+
+            elif comando == "/postar":
+                await self.set_config("last_update_id", novo_last_id)
+                res = await self.publicar_proxima_imagem()
+                await self.enviar_msg_telegram(res.get("mensagem", "Comando executado."))
+                continue
+
+            elif comando == "/limpar":
+                await self.env.DB.prepare("DELETE FROM fila_imagens").run()
+                await self.enviar_msg_telegram("🗑️ Fila de imagens limpa com sucesso.")
+                continue
+
+            # Ignora qualquer mensagem que não seja foto (ignora textos soltos, vídeos, documentos)
+            fotos = msg.get("photo")
+            if not fotos:
+                continue
+
+            melhor_foto = fotos[-1]
+            file_id = melhor_foto.get("file_id")
+            legenda = (msg.get("caption") or "").strip()
+
+            if file_id:
+                await self.env.DB.prepare(
+                    "INSERT OR IGNORE INTO fila_imagens (file_id, legenda_original, postado_no_ciclo) VALUES (?, ?, 0)"
+                ).bind(file_id, legenda).run()
+                adicionadas += 1
+
+        if novo_last_id > last_id:
+            await self.set_config("last_update_id", novo_last_id)
+
+        if adicionadas > 0:
+            pausado = await self.get_config("pausado", "1")
+            aviso = "Envie /start quando quiser iniciar as postagens." if pausado == "1" else "Publicação automática ativa (a cada 2h)."
+            await self.enviar_msg_telegram(f"✅ {adicionadas} imagem(ns) salva(s) na fila! {aviso}")
+
+    async def publicar_proxima_imagem(self):
+        item = await self.env.DB.prepare(
+            "SELECT id, file_id, legenda_original FROM fila_imagens WHERE postado_no_ciclo = 0 ORDER BY id ASC LIMIT 1"
+        ).first()
+
+        # Reinicia o ciclo automaticamente quando todas as imagens já tiverem sido postadas
+        if not item:
+            total = await self.env.DB.prepare("SELECT COUNT(*) as c FROM fila_imagens").first()
+            if not total or total.c == 0:
+                return {"ok": False, "mensagem": "⚠️ Nenhuma imagem na fila."}
+
+            await self.env.DB.prepare("UPDATE fila_imagens SET postado_no_ciclo = 0").run()
+            item = await self.env.DB.prepare(
+                "SELECT id, file_id, legenda_original FROM fila_imagens WHERE postado_no_ciclo = 0 ORDER BY id ASC LIMIT 1"
+            ).first()
+
+        bot_token = self.env.TELEGRAM_BOT_TOKEN
+        fb_token = self.env.FB_PAGE_TOKEN
+        page_id = getattr(self.env, "FB_PAGE_ID", "61597738941205")
+
+        st_file, data_file = await js_fetch(f"https://api.telegram.org/bot{bot_token}/getFile?file_id={item.file_id}")
+        if st_file != 200 or not data_file.get("ok"):
+            return {"ok": False, "mensagem": f"❌ Erro ao buscar imagem no Telegram: {data_file}"}
+
+        file_path = data_file["result"]["file_path"]
+        img_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
+
+        hashtags = gerar_hashtags(5)
+        if item.legenda_original:
+            caption_final = f"{item.legenda_original}\n\n{hashtags}"
+        else:
+            caption_final = hashtags
+
+        fb_url = f"https://graph.facebook.com/v21.0/{page_id}/photos"
+        payload = json.dumps({
+            "url": img_url,
+            "caption": caption_final,
+            "access_token": fb_token
+        })
+
+        st_fb, data_fb = await js_fetch(fb_url, method="POST", headers={"Content-Type": "application/json"}, body=payload)
+
+        if st_fb == 200 and data_fb.get("id"):
+            await self.env.DB.prepare("UPDATE fila_imagens SET postado_no_ciclo = 1 WHERE id = ?").bind(item.id).run()
+            return {"ok": True, "mensagem": f"🚀 Imagem #{item.id} publicada na Página do Facebook! ID Post: {data_fb.get('id')}"}
+        else:
+            return {"ok": False, "mensagem": f"❌ Erro ao postar no Facebook: {data_fb}"}
+
+    async def processar_ciclo(self, ignorar_pausa=False):
+        # Sempre sincroniza as imagens e comandos novos (inclusive o /start)
+        await self.sincronizar_telegram()
+
+        if not ignorar_pausa:
+            pausado = await self.get_config("pausado", "1")
+            if pausado == "1":
+                return {"ok": True, "mensagem": "Aguardando comando /start no grupo."}
+
+        return await self.publicar_proxima_imagem()
