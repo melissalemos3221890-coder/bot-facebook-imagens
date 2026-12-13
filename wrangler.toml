@@ -10,4 +10,4 @@ crons = ["0 */2 * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "facebook_imagens_db"
-database_id = "COLE_AQUI_O_ID_DO_SEU_BANCO_D1"
+database_id = "2603fa51-4f96-47ff-9d28-d7f936ef0e8c"
