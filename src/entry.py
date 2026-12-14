@@ -6,7 +6,7 @@ from pyodide.ffi import to_js
 from js import fetch, Object
 
 # Token permanente da Página do Facebook (Um pensador pensante)
-FB_PAGE_TOKEN_DEFAULT = "EAAPsu86YyYEBTHgq1GZC0HBg0N3yzvDTeO2nF0ZBWoNYjaJ0pjU7TS9JKO1OqQpXx5vX0tcX3hpVwPmbw3tWZCqC2KG9L1wC7mqJ0d6iPMUsl82880F8xuM30TplzhP2PweielVHvZB82kZAlbMXAIYoCcZC838qauSQhfJhLWymVneNMLirXnuzL62oWW"
+FB_PAGE_TOKEN_DEFAULT = "EAAPsu86YyYEBTIkFRDngrI1toGb0d6ivkwj8dXFOsCwsAcnUr6KC9f3i0p4oTnNfGOXZBa9nN00W76EvfFmwRqLhDliZAQlhScG8M7xkQggFF4NF80aJhIPMTv4N7kPyVAeZAenSHlx8aUZCxJe7zJ08KrPVFQJvHfGFga36ZABadXCgxi5rJnCnvkuXjxxYXik7GP45s"
 FB_PAGE_ID_DEFAULT = "1504099392790806"
 
 # Hashtags automáticas usadas nas postagens (edite livremente como preferir)
