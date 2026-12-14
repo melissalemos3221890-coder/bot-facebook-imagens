@@ -68,7 +68,7 @@ class Default(WorkerEntrypoint):
 
             if "/testar" in url:
                 await self.set_config("pausado", "0")
-                resultado = await self.processar_ciclo(ignorar_pausa=True)
+                resultado = await self.processar_ciclo(ignorar_pausa=True, avisar_telegram=True)
                 return Response(
                     json.dumps(resultado, ensure_ascii=False),
                     headers={"Content-Type": "application/json; charset=utf-8"}
@@ -78,7 +78,7 @@ class Default(WorkerEntrypoint):
                 "Bot Facebook Imagens Online! Acesse /sync para ler o Telegram ou /testar para publicar agora.",
                 headers={"Content-Type": "text/plain; charset=utf-8"}
             )
-        except Exception as e:
+        except Exception:
             return Response(
                 f"Erro interno:\n{traceback.format_exc()}",
                 status=500,
@@ -88,9 +88,9 @@ class Default(WorkerEntrypoint):
     async def scheduled(self, controller, env, ctx):
         try:
             await self.garantir_tabelas()
-            await self.processar_ciclo(ignorar_pausa=False)
+            await self.processar_ciclo(ignorar_pausa=False, avisar_telegram=True)
         except Exception as e:
-            print("Erro no cron:", traceback.format_exc())
+            await self.enviar_msg_telegram(f"❌ Erro interno no agendador (cron): {str(e)}")
 
     async def get_config(self, chave, padrao="1"):
         raw = await self.env.DB.prepare("SELECT valor FROM config_bot WHERE chave = ?").bind(chave).first()
@@ -121,7 +121,7 @@ class Default(WorkerEntrypoint):
 
         updates = data.get("result", [])
         novo_last_id = last_id
-        adicionadas = 0
+        novas_fotos = []
         comandos_executados = []
 
         for upd in updates:
@@ -142,17 +142,8 @@ class Default(WorkerEntrypoint):
 
             if comando in ("/start", "/retomar"):
                 await self.set_config("pausado", "0")
-                await self.set_config("last_update_id", novo_last_id)
-                res = await self.publicar_proxima_imagem()
                 comandos_executados.append(comando)
-                if res.get("ok"):
-                    await self.enviar_msg_telegram(
-                        f"▶️ Bot INICIADO! Publicando 1 imagem a cada 2 horas em loop.\n\n{res.get('mensagem')}"
-                    )
-                else:
-                    await self.enviar_msg_telegram(
-                        "▶️ Bot ATIVADO (loop a cada 2 horas), mas a fila está vazia no momento. Envie imagens aqui no grupo!"
-                    )
+                await self.enviar_msg_telegram("▶️ Bot ATIVADO! Publicando 1 imagem a cada 2 horas em loop.")
                 continue
 
             elif comando in ("/pausar", "/stop"):
@@ -174,9 +165,8 @@ class Default(WorkerEntrypoint):
                 continue
 
             elif comando == "/postar":
-                await self.set_config("last_update_id", novo_last_id)
-                res = await self.publicar_proxima_imagem()
                 comandos_executados.append(comando)
+                res = await self.publicar_proxima_imagem()
                 await self.enviar_msg_telegram(res.get("mensagem", "Comando executado."))
                 continue
 
@@ -195,10 +185,17 @@ class Default(WorkerEntrypoint):
             legenda = (msg.get("caption") or "").strip()
 
             if file_id:
-                await self.env.DB.prepare(
+                novas_fotos.append((file_id, legenda))
+
+        adicionadas = len(novas_fotos)
+        if adicionadas > 0:
+            stmts = [
+                self.env.DB.prepare(
                     "INSERT OR IGNORE INTO fila_imagens (file_id, legenda_original, postado_no_ciclo) VALUES (?, ?, 0)"
-                ).bind(file_id, legenda).run()
-                adicionadas += 1
+                ).bind(fid, leg)
+                for fid, leg in novas_fotos
+            ]
+            await self.env.DB.batch(stmts)
 
         if novo_last_id > last_id:
             await self.set_config("last_update_id", novo_last_id)
@@ -236,7 +233,7 @@ class Default(WorkerEntrypoint):
 
         st_file, data_file = await js_fetch(f"https://api.telegram.org/bot{bot_token}/getFile?file_id={item['file_id']}")
         if st_file != 200 or not data_file.get("ok"):
-            return {"ok": False, "mensagem": f"❌ Erro ao buscar imagem no Telegram: {data_file}"}
+            return {"ok": False, "mensagem": f"❌ Erro ao buscar imagem #{item['id']} no Telegram: {data_file}"}
 
         file_path = data_file["result"]["file_path"]
         img_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
@@ -261,9 +258,9 @@ class Default(WorkerEntrypoint):
             await self.env.DB.prepare("UPDATE fila_imagens SET postado_no_ciclo = 1 WHERE id = ?").bind(item["id"]).run()
             return {"ok": True, "mensagem": f"🚀 Imagem #{item['id']} publicada na Página do Facebook! ID Post: {data_fb.get('id')}"}
         else:
-            return {"ok": False, "mensagem": f"❌ Erro ao postar no Facebook: {data_fb}"}
+            return {"ok": False, "mensagem": f"❌ Erro ao postar imagem #{item['id']} no Facebook: {data_fb}"}
 
-    async def processar_ciclo(self, ignorar_pausa=False):
+    async def processar_ciclo(self, ignorar_pausa=False, avisar_telegram=False):
         await self.sincronizar_telegram()
 
         if not ignorar_pausa:
@@ -271,4 +268,7 @@ class Default(WorkerEntrypoint):
             if pausado == "1":
                 return {"ok": True, "mensagem": "Aguardando comando /start no grupo."}
 
-        return await self.publicar_proxima_imagem()
+        res = await self.publicar_proxima_imagem()
+        if avisar_telegram and res.get("mensagem"):
+            await self.enviar_msg_telegram(res["mensagem"])
+        return res
