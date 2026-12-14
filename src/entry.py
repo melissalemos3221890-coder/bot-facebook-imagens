@@ -67,6 +67,7 @@ class Default(WorkerEntrypoint):
                 )
 
             if "/testar" in url:
+                await self.set_config("pausado", "0")
                 resultado = await self.processar_ciclo(ignorar_pausa=True)
                 return Response(
                     json.dumps(resultado, ensure_ascii=False),
@@ -163,11 +164,12 @@ class Default(WorkerEntrypoint):
             elif comando == "/status":
                 total = py_row(await self.env.DB.prepare("SELECT COUNT(*) as c FROM fila_imagens").first())
                 restantes = py_row(await self.env.DB.prepare("SELECT COUNT(*) as c FROM fila_imagens WHERE postado_no_ciclo = 0").first())
+                postadas = total["c"] - restantes["c"]
                 pausado = await self.get_config("pausado", "1")
                 st_txt = "AGUARDANDO /start ⏸️" if pausado == "1" else "ATIVO (1 post a cada 2h) ▶️"
                 comandos_executados.append(comando)
                 await self.enviar_msg_telegram(
-                    f"📊 Status do Bot Facebook:\n• Estado: {st_txt}\n• Total de imagens na fila: {total['c']}\n• Restantes neste ciclo: {restantes['c']}"
+                    f"📊 Status do Bot Facebook:\n• Estado: {st_txt}\n• Total de imagens na fila: {total['c']}\n• Já postadas no ciclo: {postadas}\n• Restantes neste ciclo: {restantes['c']}"
                 )
                 continue
 
@@ -230,7 +232,7 @@ class Default(WorkerEntrypoint):
 
         bot_token = self.env.TELEGRAM_BOT_TOKEN
         fb_token = self.env.FB_PAGE_TOKEN
-        page_id = str(getattr(self.env, "FB_PAGE_ID", "61597738941205")).strip()
+        page_id = str(getattr(self.env, "FB_PAGE_ID", "1504099392790806")).strip()
 
         st_file, data_file = await js_fetch(f"https://api.telegram.org/bot{bot_token}/getFile?file_id={item['file_id']}")
         if st_file != 200 or not data_file.get("ok"):
