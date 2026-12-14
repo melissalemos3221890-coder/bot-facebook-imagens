@@ -5,6 +5,10 @@ import traceback
 from pyodide.ffi import to_js
 from js import fetch, Object
 
+# Token permanente da Página do Facebook (Um pensador pensante)
+FB_PAGE_TOKEN_DEFAULT = "EAAPsu86YyYEBTHgq1GZC0HBg0N3yzvDTeO2nF0ZBWoNYjaJ0pjU7TS9JKO1OqQpXx5vX0tcX3hpVwPmbw3tWZCqC2KG9L1wC7mqJ0d6iPMUsl82880F8xuM30TplzhP2PweielVHvZB82kZAlbMXAIYoCcZC838qauSQhfJhLWymVneNMLirXnuzL62oWW"
+FB_PAGE_ID_DEFAULT = "1504099392790806"
+
 # Hashtags automáticas usadas nas postagens (edite livremente como preferir)
 HASHTAGS_BASE = [
     "#inspiracao", "#motivacao", "#foco", "#sucesso", "#reflexao",
@@ -228,8 +232,8 @@ class Default(WorkerEntrypoint):
             ).first())
 
         bot_token = self.env.TELEGRAM_BOT_TOKEN
-        fb_token = self.env.FB_PAGE_TOKEN
-        page_id = str(getattr(self.env, "FB_PAGE_ID", "1504099392790806")).strip()
+        fb_token = FB_PAGE_TOKEN_DEFAULT
+        page_id = str(getattr(self.env, "FB_PAGE_ID", FB_PAGE_ID_DEFAULT)).strip()
 
         st_file, data_file = await js_fetch(f"https://api.telegram.org/bot{bot_token}/getFile?file_id={item['file_id']}")
         if st_file != 200 or not data_file.get("ok"):
